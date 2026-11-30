@@ -3,6 +3,7 @@
 
 import argparse
 from collections import defaultdict
+from contextlib import contextmanager
 import ipaddress
 import json
 import re
@@ -10,7 +11,9 @@ import shutil
 import socket
 import subprocess
 import sys
+import tempfile
 from urllib.parse import urlsplit
+import zipfile
 
 FIELDS = (
     "ip.src", "ipv6.src", "ip.dst", "ipv6.dst",
@@ -34,6 +37,38 @@ def hostname(value):
         except ValueError:
             return name
     return None
+
+
+CAPTURE_SIGNATURES = {
+    bytes.fromhex(signature) for signature in (
+        "a1b2c3d4", "d4c3b2a1", "a1b23c4d", "4d3cb2a1", "0a0d0d0a"
+    )
+}
+
+
+@contextmanager
+def capture_path(path):
+    if not path.lower().endswith(".zip"):
+        yield path
+        return
+
+    with zipfile.ZipFile(path) as archive:
+        captures = []
+        for entry in archive.infolist():
+            if entry.is_dir() or entry.filename.lower().endswith(".json"):
+                continue
+            with archive.open(entry) as source:
+                if source.read(4) in CAPTURE_SIGNATURES:
+                    captures.append(entry)
+        if len(captures) != 1:
+            raise ValueError(
+                f"Expected one PCAP or PCAPNG in the ZIP, found {len(captures)}"
+            )
+        with tempfile.NamedTemporaryFile() as temporary:
+            with archive.open(captures[0]) as source:
+                shutil.copyfileobj(source, temporary)
+            temporary.flush()
+            yield temporary.name
 
 
 def capture(path):
@@ -198,7 +233,7 @@ def diagnose(row):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("capture", help="OPNsense .pcap or .pcapng file")
+    parser.add_argument("capture", help="OPNsense .zip, .pcap, or .pcapng file")
     parser.add_argument("--client", required=True, type=ipaddress.ip_address)
     parser.add_argument("--probe", action="store_true", help="run live checks from this machine")
     parser.add_argument("--timeout", type=int, default=5, choices=range(1, 61),
@@ -214,7 +249,8 @@ def main():
     if args.probe and not shutil.which("curl"):
         parser.error("install curl to run live probes")
     try:
-        rows, dns_errors = analyze(capture(args.capture), str(args.client))
+        with capture_path(args.capture) as path:
+            rows, dns_errors = analyze(capture(path), str(args.client))
         checks = {}
         for row in rows:
             if args.probe:
@@ -231,7 +267,7 @@ def main():
         json.dump({"flows": rows, "captured_dns_error_rcodes": dns_errors},
                   sys.stdout, indent=2)
         print()
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RuntimeError, zipfile.BadZipFile) as error:
         parser.exit(1, f"{error}\n")
 
 

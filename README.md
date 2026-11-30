@@ -1,6 +1,6 @@
 # OPNsense route discovery
 
-Export a PCAP or PCAPNG from **Interfaces → Diagnostics → Packet Capture**.
+Export a ZIP, PCAP, or PCAPNG from **Interfaces → Diagnostics → Packet Capture**.
 Capture on the client-facing interface and start before reproducing the request.
 Use one client IP per run. Docker provides Python, TShark, and curl.
 
@@ -32,13 +32,16 @@ Transfer the archive to the development host and load it there:
 docker image load -i route-discovery.tar
 ```
 
-Analyze an exported capture from the current directory. The image runs as an
-unprivileged user, so make sure it can read the mounted file.
+Analyze an exported capture from the current directory. Pass the ZIP as exported. The tool ignores JSON metadata and reads the single
+capture inside, even if the capture member has no extension. You can also pass
+a raw PCAP or PCAPNG. The commands use your Linux account’s numeric ID so the
+container can read a capture owned by your account.
 
 ```sh
 docker run --rm --network none \
-  --mount "type=bind,source=${PWD}/capture.pcap,target=/capture.pcap,readonly" \
-  route-discovery /capture.pcap --client 192.168.1.20
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=${PWD}/capture.zip,target=/capture.zip,readonly" \
+  route-discovery /capture.zip --client 192.168.1.20
 ```
 
 Add live checks and save the JSON report. On a Linux Docker host, use host
@@ -48,8 +51,9 @@ setups, probes reflect the container's network path.
 
 ```sh
 docker run --rm --network host --dns 192.168.1.1 \
-  --mount "type=bind,source=${PWD}/capture.pcap,target=/capture.pcap,readonly" \
-  route-discovery /capture.pcap --client 192.168.1.20 \
+  --user "$(id -u):$(id -g)" \
+  --mount "type=bind,source=${PWD}/capture.zip,target=/capture.zip,readonly" \
+  route-discovery /capture.zip --client 192.168.1.20 \
   --probe --http-path /api/status > report.json
 ```
 
