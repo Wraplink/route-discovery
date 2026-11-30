@@ -1,0 +1,59 @@
+# OPNsense route discovery
+
+Export a PCAP or PCAPNG from **Interfaces → Diagnostics → Packet Capture**.
+Capture on the client-facing interface and start before reproducing the request.
+Use one client IP per run. Docker provides Python, TShark, and curl.
+
+Build the image from the project directory.
+
+```sh
+docker build -t route-discovery .
+```
+
+Analyze an exported capture from the current directory. The image runs as an
+unprivileged user, so make sure it can read the mounted file.
+
+```sh
+docker run --rm --network none \
+  --mount "type=bind,source=${PWD}/capture.pcap,target=/capture.pcap,readonly" \
+  route-discovery /capture.pcap --client 192.168.1.20
+```
+
+Add live checks and save the JSON report. On a Linux Docker host, use host
+networking to test from a machine with the same routing policy as the affected
+client. Set `--dns` to the actual resolver used by that client. On other Docker
+setups, probes reflect the container's network path.
+
+```sh
+docker run --rm --network host --dns 192.168.1.1 \
+  --mount "type=bind,source=${PWD}/capture.pcap,target=/capture.pcap,readonly" \
+  route-discovery /capture.pcap --client 192.168.1.20 \
+  --probe --http-path /api/status > report.json
+```
+
+HTTP probes send
+an unauthenticated GET, use the selected path for every HTTP endpoint, and don't
+follow redirects. A named probe pins the connection to the captured IP while
+preserving the hostname for HTTP and TLS. An HTTPS probe to a bare IP may fail
+certificate validation. TCP on other ports gets a connection check unless HTTP
+was decoded. UDP reports whether a reverse packet was observed. It needs an
+application-specific request to verify live reachability.
+
+The JSON distinguishes HTTP 401, 403, and 404 from DNS lookup and connectivity
+failures. A 401 means authentication is required, a 403 means the server refused
+the request, and a 404 means the requested resource was unavailable. Each
+confirms that an HTTP server responded. Check the actual path and authentication
+before using an HTTP status as a reason to change routing.
+
+When a finding matches the requested policy, TCP/443 with a known hostname
+suggests `dns_override`. UDP (including QUIC on 443) and other TCP ports suggest
+`full_route`. The `domain` and `probe.dns_addresses` fields identify the hostname
+and current addresses when available. A missing domain means the report can only
+identify the captured IP. If a name is used for both TCP and UDP, a DNS override
+can change the address seen by both. The tool does not change OPNsense settings.
+
+Hostname attribution uses visible HTTP Host or TLS SNI first, then earlier DNS
+answers addressed to the client. Shared IPs can make DNS attribution ambiguous.
+Encrypted or cached DNS may leave no visible name. TCP flows are included when
+the initial outbound SYN is captured. Captured HTTP status codes are available
+for decoded traffic. HTTPS usually requires a live probe to see the status.
