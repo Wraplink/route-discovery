@@ -10,6 +10,28 @@ Build the image from the project directory.
 docker build -t route-discovery .
 ```
 
+If your network blocks Docker Hub authentication, use the Debian Bookworm
+slim image from a registry approved for your Docker daemon:
+
+```sh
+docker build --build-arg BASE_IMAGE=registry.example.com/library/debian:bookworm-slim -t route-discovery .
+```
+
+Replace the example image reference with your registry's full image reference.
+The builder also needs access to the Debian package repositories. If your
+development host cannot reach either service, build on an approved machine
+with the same CPU architecture and export the finished image:
+
+```sh
+docker image save -o route-discovery.tar route-discovery:latest
+```
+
+Transfer the archive to the development host and load it there:
+
+```sh
+docker image load -i route-discovery.tar
+```
+
 Analyze an exported capture from the current directory. The image runs as an
 unprivileged user, so make sure it can read the mounted file.
 
