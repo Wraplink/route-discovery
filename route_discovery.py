@@ -159,6 +159,15 @@ def analyze(packets, client):
     return list(streams.values()), dns_errors
 
 
+def http_probe_path(row, path):
+    if row["protocol"] == "tcp":
+        if row["port"] == 443:
+            return path or "/"
+        if row["http_seen"]:
+            return path
+    return None
+
+
 def probe(row, timeout, path):
     domain, address, port = row["domain"], row["ip"], row["port"]
     result = {}
@@ -176,7 +185,7 @@ def probe(row, timeout, path):
         result["error"] = str(error)
         return result
 
-    if path is None or (port != 443 and not row["http_seen"]):
+    if path is None:
         return result
 
     ip_literal = f"[{address}]" if ":" in address else address
@@ -190,9 +199,9 @@ def probe(row, timeout, path):
         command.extend(("--resolve", f"{domain}:{port}:{ip_literal}"))
     command.extend(("--", f"{scheme}://{domain or ip_literal}:{port}{path}"))
     response = subprocess.run(command, capture_output=True, text=True, check=False)
+    result["http_path"] = path
     if response.returncode == 0:
         result["http_status"] = int(response.stdout)
-        result["http_path"] = path
     else:
         result["http_error_kind"] = {
             7: "connection_error", 28: "timeout", 35: "tls_error", 60: "tls_error",
@@ -206,17 +215,22 @@ def diagnose(row):
     statuses = set(row["http_statuses"])
     if "http_status" in result:
         statuses.add(result["http_status"])
-    findings = [
-        label for status, label in (
-            (401, "authentication_required"), (403, "forbidden"), (404, "not_found")
-        ) if status in statuses
-    ]
+    http_findings = {401: "authentication_required", 403: "forbidden", 404: "not_found"}
+    findings = [label for status, label in http_findings.items() if status in statuses]
+    http_timeout = result.get("http_error_kind") == "timeout"
+    if http_timeout:
+        findings.append("http_timeout")
+
     recommendation = None
     if result.get("connectivity") in ("connection_error", "timeout"):
         findings.append(result["connectivity"])
         recommendation = row["policy_if_affected"]
-        if recommendation == "dns_override" and not row["domain"]:
-            findings.append("dns_override_needs_hostname")
+    elif row["protocol"] == "tcp" and row["port"] == 443 and (
+        result.get("http_status") in http_findings or http_timeout
+    ):
+        recommendation = "dns_override"
+    if recommendation == "dns_override" and not row["domain"]:
+        findings.append("dns_override_needs_hostname")
     return findings, recommendation
 
 
@@ -226,13 +240,13 @@ def main():
     parser.add_argument("--client", required=True, type=ipaddress.ip_address)
     checks_mode = parser.add_mutually_exclusive_group()
     checks_mode.add_argument("--probe", dest="probe", action="store_true",
-                             help="run live TCP checks from this machine (default)")
+                             help="run live TCP and port 443 HTTP checks (default)")
     checks_mode.add_argument("--offline", dest="probe", action="store_false",
                              help="read the capture without running live checks")
     parser.set_defaults(probe=True)
     parser.add_argument("--timeout", type=int, default=5, choices=range(1, 61),
                         metavar="SECONDS")
-    parser.add_argument("--http-path", help="also check HTTP/TLS on the specified path")
+    parser.add_argument("--http-path", help="HTTP path to check (default / on port 443)")
     args = parser.parse_args()
     if args.http_path is not None and (
         not args.http_path.startswith("/") or any(
@@ -242,22 +256,24 @@ def main():
         parser.error("--http-path must start with / and contain no whitespace")
     if not shutil.which("tshark"):
         parser.error("install TShark to read packet captures")
-    if args.probe and args.http_path is not None and not shutil.which("curl"):
-        parser.error("install curl to run live probes")
     try:
         with capture_path(args.capture) as path:
             rows, dns_errors = analyze(capture(path), str(args.client))
+        if args.probe and any(http_probe_path(row, args.http_path) for row in rows):
+            if not shutil.which("curl"):
+                parser.error("install curl to run live HTTP probes")
         checks = {}
         for row in rows:
             if args.probe:
+                path = http_probe_path(row, args.http_path)
                 if row["protocol"] == "udp":
-                    row["probe"] = probe(row, args.timeout, args.http_path)
+                    row["probe"] = probe(row, args.timeout, path)
                 else:
                     key = (row["ip"], row["port"])
-                    if args.http_path is not None:
+                    if path is not None:
                         key += (row["domain"], row["http_seen"])
                     if key not in checks:
-                        checks[key] = probe(row, args.timeout, args.http_path)
+                        checks[key] = probe(row, args.timeout, path)
                     row["probe"] = checks[key]
             row["findings"], row["recommendation"] = diagnose(row)
         json.dump({"flows": rows, "captured_dns_error_rcodes": dns_errors},

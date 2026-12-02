@@ -44,15 +44,17 @@ docker run --rm --network host \
 ```
 
 By default, the tool checks each captured TCP IP and port from the machine
-running the command, equivalent to `telnet IP PORT`.
+running the command, equivalent to `telnet IP PORT`. After TCP connects on port
+443, the tool also sends an unauthenticated GET to `/`.
 
-| TCP result | Report recommendation |
+| Live result | Report recommendation |
 | --- | --- |
-| Connected | None |
 | Connection failed on port 443 | `dns_override` (DNS hijack) |
 | Connection failed on any other port | `full_route` |
+| TCP/443 connected and the GET returned 401, 403, or 404, or timed out | `dns_override` |
+| All other results | None |
 
-If a failed TCP/443 endpoint has no captured hostname, the report adds
+If an endpoint recommended for DNS hijack has no captured hostname, the report adds
 `dns_override_needs_hostname`. UDP entries report whether a reply was seen
 in the capture. They need a protocol-specific check to verify live reachability.
 
@@ -60,10 +62,12 @@ For capture-only analysis, use `--offline` and Docker's `--network none`.
 Capture-only reports contain no routing recommendations. The existing
 `--probe` option still enables live checks explicitly.
 
-Use `--http-path /api/status` to also send an unauthenticated GET after TCP
-connects on port 443 or when HTTP was decoded in the capture. The request
-uses the captured IP and preserves a known hostname for HTTP and TLS.
-HTTP statuses, HTTP/TLS errors, and captured DNS errors are diagnostic only.
+Use `--http-path /api/status` to choose the request path and also probe connected
+TCP endpoints on other ports where HTTP was decoded. The request uses the
+captured IP and preserves a known hostname for HTTP and TLS. Use the actual
+service path when possible, since an unauthenticated GET can return 401, 403,
+or 404 on a reachable server. Captured HTTP statuses and DNS errors remain
+diagnostic only.
 The tool does not change OPNsense settings.
 
 Hostname attribution uses visible HTTP Host or TLS SNI first, then earlier DNS
