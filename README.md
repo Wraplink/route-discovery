@@ -55,8 +55,20 @@ running the command, equivalent to `telnet IP PORT`. After TCP connects on port
 | All other results | None |
 
 If an endpoint recommended for DNS hijack has no captured hostname, the report adds
-`dns_override_needs_hostname`. UDP entries report whether a reply was seen
-in the capture. They need a protocol-specific check to verify live reachability.
+`dns_override_needs_hostname`.
+
+For UDP, the tool sends one empty datagram per captured IP and port and waits
+up to `--timeout` seconds for a reply. The result appears in `probe.connectivity`.
+
+| UDP result | Meaning |
+| --- | --- |
+| `udp_reply` | A datagram came back from the target IP and port. |
+| `udp_refused` | The socket reported a refusal, typically after an ICMP port-unreachable message. |
+| `udp_no_response` | The probe timed out. A reachable service may ignore an empty datagram and require a protocol-specific request. |
+| `udp_error` | The socket reported another error. See `probe.error` for details. |
+
+`reply_seen` still records whether the original capture contains a reply.
+Live UDP results are diagnostic only.
 
 For capture-only analysis, use `--offline` and Docker's `--network none`.
 Capture-only reports contain no routing recommendations. The existing

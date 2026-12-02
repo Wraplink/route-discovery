@@ -168,13 +168,29 @@ def http_probe_path(row, path):
     return None
 
 
+def probe_udp(address, port, timeout):
+    family = socket.AF_INET6 if ":" in address else socket.AF_INET
+    try:
+        with socket.socket(family, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect((address, port))
+            sock.send(b"")
+            sock.recv(1)
+    except TimeoutError:
+        return {"connectivity": "udp_no_response"}
+    except ConnectionRefusedError as error:
+        return {"connectivity": "udp_refused", "error": str(error)}
+    except OSError as error:
+        return {"connectivity": "udp_error", "error": str(error)}
+    return {"connectivity": "udp_reply"}
+
+
 def probe(row, timeout, path):
     domain, address, port = row["domain"], row["ip"], row["port"]
-    result = {}
     if row["protocol"] == "udp":
-        result["connectivity"] = "observed_reply" if row["reply_seen"] else "unknown"
-        return result
+        return probe_udp(address, port, timeout)
 
+    result = {}
     try:
         with socket.create_connection((address, port), timeout=timeout):
             result["connectivity"] = "connected"
@@ -240,7 +256,7 @@ def main():
     parser.add_argument("--client", required=True, type=ipaddress.ip_address)
     checks_mode = parser.add_mutually_exclusive_group()
     checks_mode.add_argument("--probe", dest="probe", action="store_true",
-                             help="run live TCP and port 443 HTTP checks (default)")
+                             help="run live TCP, UDP, and port 443 HTTP checks (default)")
     checks_mode.add_argument("--offline", dest="probe", action="store_false",
                              help="read the capture without running live checks")
     parser.set_defaults(probe=True)
@@ -266,15 +282,12 @@ def main():
         for row in rows:
             if args.probe:
                 path = http_probe_path(row, args.http_path)
-                if row["protocol"] == "udp":
-                    row["probe"] = probe(row, args.timeout, path)
-                else:
-                    key = (row["ip"], row["port"])
-                    if path is not None:
-                        key += (row["domain"], row["http_seen"])
-                    if key not in checks:
-                        checks[key] = probe(row, args.timeout, path)
-                    row["probe"] = checks[key]
+                key = (row["protocol"], row["ip"], row["port"])
+                if path is not None:
+                    key += (row["domain"], row["http_seen"])
+                if key not in checks:
+                    checks[key] = probe(row, args.timeout, path)
+                row["probe"] = checks[key]
             row["findings"], row["recommendation"] = diagnose(row)
         json.dump({"flows": rows, "captured_dns_error_rcodes": dns_errors},
                   sys.stdout, indent=2)
