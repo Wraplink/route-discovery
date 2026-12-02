@@ -57,12 +57,18 @@ docker run --rm --network host --dns 192.168.1.1 \
   --probe --http-path /api/status > report.json
 ```
 
-HTTP probes send
-an unauthenticated GET, use the selected path for every HTTP endpoint, and don't
+Every live TCP probe first opens a connection to the captured IP and port,
+the same reachability check as `telnet IP PORT`. A successful connection sets
+`probe.connectivity` to `connected` and leaves `recommendation` null, even if a
+DNS lookup or a subsequent HTTP or TLS check fails. The result applies to that
+IP and port from the probe's network path. DNS lookup results are reported separately.
+
+After TCP connects, HTTP probes send an unauthenticated GET, use the selected
+path for every HTTP endpoint, and don't
 follow redirects. A named probe pins the connection to the captured IP while
 preserving the hostname for HTTP and TLS. An HTTPS probe to a bare IP may fail
-certificate validation. TCP on other ports gets a connection check unless HTTP
-was decoded. UDP reports whether a reverse packet was observed. It needs an
+certificate validation. HTTP probe failures appear in `probe.http_error_kind`
+and `probe.http_error`. UDP reports whether a reverse packet was observed. It needs an
 application-specific request to verify live reachability.
 
 The JSON distinguishes HTTP 401, 403, and 404 from DNS lookup and connectivity

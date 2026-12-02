@@ -178,13 +178,17 @@ def probe(row, timeout, path):
         result["connectivity"] = "observed_reply" if row["reply_seen"] else "unknown"
         return result
 
+    try:
+        with socket.create_connection((address, port), timeout=timeout):
+            result["connectivity"] = "connected"
+    except OSError as error:
+        result["connectivity"] = (
+            "timeout" if isinstance(error, TimeoutError) else "connection_error"
+        )
+        result["error"] = str(error)
+        return result
+
     if port != 443 and not row["http_seen"]:
-        try:
-            with socket.create_connection((address, port), timeout=timeout):
-                result["connectivity"] = "connected"
-        except OSError as error:
-            result["connectivity"] = "connection_error"
-            result["error"] = str(error)
         return result
 
     ip_literal = f"[{address}]" if ":" in address else address
@@ -202,10 +206,10 @@ def probe(row, timeout, path):
         result["http_status"] = int(response.stdout)
         result["http_path"] = path
     else:
-        result["connectivity"] = {
+        result["http_error_kind"] = {
             7: "connection_error", 28: "timeout", 35: "tls_error", 60: "tls_error",
         }.get(response.returncode, "probe_error")
-        result["error"] = response.stderr.strip()
+        result["http_error"] = response.stderr.strip()
     return result
 
 
@@ -224,7 +228,7 @@ def diagnose(row):
     if result.get("connectivity") in ("connection_error", "timeout"):
         findings.append(result["connectivity"])
     policy = row["policy_if_affected"]
-    recommendation = policy if findings else None
+    recommendation = policy if findings and result.get("connectivity") != "connected" else None
     if recommendation == "dns_override" and not row["domain"]:
         recommendation = None
         findings.append("dns_override_needs_hostname")
